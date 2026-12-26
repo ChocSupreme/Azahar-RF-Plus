@@ -21,6 +21,18 @@ jobs:
       - name: Apply the Plus patch
         run: |
           cat > "$RUNNER_TEMP/plus.patch" <<'PATCH_END'
+          diff --git a/CMakeModules/GenerateSettingKeys.cmake b/CMakeModules/GenerateSettingKeys.cmake
+          index 445e5a6..b92879c 100644
+          --- a/CMakeModules/GenerateSettingKeys.cmake
+          +++ b/CMakeModules/GenerateSettingKeys.cmake
+          @@ -336,6 +336,7 @@ if (ANDROID)
+                   "hotkey_enable"
+                   "hotkey_combo_button"
+                   "hotkey_swap_left_stick_dpad"
+          +        "hotkey_back"
+               )
+                   string(REPLACE "_" "_1" KEY_JNI_ESCAPED ${KEY})
+                   set(SETTING_KEY_LIST "${SETTING_KEY_LIST}\n\"${KEY}\",")
           diff --git a/src/android/app/build.gradle.kts b/src/android/app/build.gradle.kts
           index 211e63e..ea55734 100644
           --- a/src/android/app/build.gradle.kts
@@ -78,13 +90,16 @@ jobs:
            
            </manifest>
           diff --git a/src/android/app/src/main/java/org/citra/citra_emu/NativeLibrary.kt b/src/android/app/src/main/java/org/citra/citra_emu/NativeLibrary.kt
-          index 51e857d..4034d5f 100644
+          index 51e857d..0c96eff 100644
           --- a/src/android/app/src/main/java/org/citra/citra_emu/NativeLibrary.kt
           +++ b/src/android/app/src/main/java/org/citra/citra_emu/NativeLibrary.kt
-          @@ -190,6 +190,12 @@ object NativeLibrary {
+          @@ -190,6 +190,15 @@ object NativeLibrary {
                 */
                external fun secondaryDisplayShown(shown: Boolean)
            
+          +    /** How far the phone's and the second screen's content are turned, in degrees */
+          +    external fun setDisplayRotations(mainDegrees: Int, secondDegrees: Int)
+          +
           +    /**
           +     * Tells the native layer whether a secondary display host is expected to provide a surface,
           +     * so game start waits briefly for a late-arriving second screen instead of starting without it.
@@ -95,7 +110,7 @@ jobs:
                 * Unpauses emulation from a paused state.
                 */
           diff --git a/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt b/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt
-          index 6d79eb0..a218c83 100644
+          index 6d79eb0..259924f 100644
           --- a/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt
           +++ b/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt
           @@ -6,6 +6,7 @@ package org.citra.citra_emu.activities
@@ -106,15 +121,16 @@ jobs:
            import android.content.Intent
            import android.content.pm.ActivityInfo
            import android.content.pm.PackageManager
-          @@ -38,6 +39,7 @@ import org.citra.citra_emu.display.ScreenAdjustmentUtil
+          @@ -36,6 +37,8 @@ import org.citra.citra_emu.databinding.ActivityEmulationBinding
+           import org.citra.citra_emu.dialogs.NetPlayDialog
+           import org.citra.citra_emu.display.ScreenAdjustmentUtil
            import org.citra.citra_emu.display.SecondaryDisplay
+          +import org.citra.citra_emu.display.SecondaryDisplayActivity
+          +import org.citra.citra_emu.features.input.BackHotkey
            import org.citra.citra_emu.features.input.GamepadEventHandler
            import org.citra.citra_emu.features.input.GamepadHelper
-          +import org.citra.citra_emu.display.SecondaryDisplayActivity
            import org.citra.citra_emu.features.settings.model.BooleanSetting
-           import org.citra.citra_emu.features.settings.model.CitraSettings
-           import org.citra.citra_emu.features.settings.model.IntSetting
-          @@ -89,6 +91,7 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -89,6 +92,7 @@ class EmulationActivity : AppCompatActivity() {
                private var isRotationBlocked: Boolean = true
                private var isEmulationRunning: Boolean = false
                private var isEmulationReady: Boolean = false
@@ -122,7 +138,7 @@ jobs:
            
                private fun ensureUserDirectoryReady(): Boolean {
                    if (DirectoryInitialization.areCitraDirectoriesReady()) return true
-          @@ -123,7 +126,7 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -123,7 +127,7 @@ class EmulationActivity : AppCompatActivity() {
                    // Block orientation until emulation is ready to prevent unneccesary
                    // surface recreation until the renderer is ready.
                    isRotationBlocked = true
@@ -131,7 +147,7 @@ jobs:
            
                    super.onCreate(savedInstanceState)
            
-          @@ -199,13 +202,15 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -199,13 +203,15 @@ class EmulationActivity : AppCompatActivity() {
                        return
                    }
                    setIntent(intent)
@@ -149,7 +165,7 @@ jobs:
                    emulationViewModel.setEmulationStarted(false)
            
                    processGame = GameHelper.getGameFromIntent(this, intent)
-          @@ -304,15 +309,21 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -304,15 +310,21 @@ class EmulationActivity : AppCompatActivity() {
                            applyOrientationSettings()
                        }
                    }
@@ -172,7 +188,7 @@ jobs:
                    gamepadEventHandler.reset()
                    super.onPause()
                }
-          @@ -347,7 +358,7 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -347,7 +359,7 @@ class EmulationActivity : AppCompatActivity() {
                    NativeLibrary.playTimeManagerStop()
                    isEmulationRunning = false
                    instance = null
@@ -181,7 +197,7 @@ jobs:
                    secondaryDisplayManager.releaseVD()
            
                    if (isFinishing) {
-          @@ -424,11 +435,8 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -424,11 +436,8 @@ class EmulationActivity : AppCompatActivity() {
                    val attributes = window.attributes
            
                    attributes.layoutInDisplayCutoutMode =
@@ -195,7 +211,7 @@ jobs:
            
                    window.attributes = attributes
            
-          @@ -442,7 +450,8 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -442,9 +451,12 @@ class EmulationActivity : AppCompatActivity() {
                }
            
                fun applyOrientationSettings() {
@@ -204,8 +220,21 @@ jobs:
           +        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                }
            
+          +    private val backHotkey = BackHotkey(this)
+          +
                // Gets button presses
-          @@ -544,5 +553,9 @@ class EmulationActivity : AppCompatActivity() {
+               @Suppress("DEPRECATION")
+               @SuppressLint("GestureBackNavigation")
+          @@ -455,7 +467,7 @@ class EmulationActivity : AppCompatActivity() {
+                   }
+           
+                   if (emulationFragment.isDrawerOpen()) {
+          -            return super.dispatchKeyEvent(event)
+          +            return backHotkey.handle(event) || super.dispatchKeyEvent(event)
+                   }
+           
+                   when (event.action) {
+          @@ -544,5 +556,9 @@ class EmulationActivity : AppCompatActivity() {
                    private var instance: EmulationActivity? = null
                    var processGame: Game? = null
                    fun isRunning(): Boolean = instance?.isEmulationRunning ?: false
@@ -216,7 +245,7 @@ jobs:
                }
            }
           diff --git a/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplay.kt b/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplay.kt
-          index 86fcf56..bafe8a4 100644
+          index 86fcf56..7e792cc 100644
           --- a/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplay.kt
           +++ b/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplay.kt
           @@ -12,17 +12,22 @@ import android.os.Build
@@ -290,7 +319,7 @@ jobs:
                }
            
                fun updateDisplay() {
-          @@ -114,22 +129,36 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
+          @@ -114,22 +129,37 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
                        currentDisplayId = availableDisplays.firstOrNull {
                            it.name != default.name && !it.name.contains("Built", true)
                        }?.displayId
@@ -300,6 +329,7 @@ jobs:
           +            availableDisplays.firstOrNull { it.displayId == currentDisplayId } ?: vd.display
                    }
            
+          +        reportRotations(displayToUse)
                    NativeLibrary.secondaryDisplayShown(currentDisplayId != -1)
                    reportSecondaryRefreshInfo(displayToUse)
            
@@ -335,7 +365,7 @@ jobs:
                        pres?.show()
                    }
                    // catch BadTokenException and InvalidDisplayException,
-          @@ -143,18 +172,25 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
+          @@ -143,18 +173,31 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
                        pres = null
                        // in case a rejected display is making it through the filter, add it to a list of bad
                        // displays and try again
@@ -349,6 +379,12 @@ jobs:
                }
            
           -    fun releasePresentation() {
+          +    // Surface.ROTATION_0..270 are 0..3
+          +    private fun reportRotations(second: Display?) {
+          +        val main = displayManager.getDisplay(Display.DEFAULT_DISPLAY) ?: return
+          +        NativeLibrary.setDisplayRotations(main.rotation * 90, (second?.rotation ?: 0) * 90)
+          +    }
+          +
           +    fun releaseSecondaryOutput() {
                    try {
                        pres?.dismiss()
@@ -364,7 +400,7 @@ jobs:
                    reportSecondaryRefreshInfo(null)
                }
            
-          @@ -184,18 +220,28 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
+          @@ -184,18 +227,28 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
                }
            
                override fun onDisplayAdded(displayId: Int) {
@@ -667,6 +703,214 @@ jobs:
           +        super.onDestroy()
           +    }
           +}
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/features/input/BackHotkey.kt b/src/android/app/src/main/java/org/citra/citra_emu/features/input/BackHotkey.kt
+          new file mode 100644
+          index 0000000..565d258
+          --- /dev/null
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/features/input/BackHotkey.kt
+          @@ -0,0 +1,42 @@
+          +// Copyright 2026 Azahar Emulator Project
+          +// Licensed under GPLv3 or any later version
+          +// Refer to the LICENSE.txt file included.
+          +
+          +package org.citra.citra_emu.features.input
+          +
+          +import android.view.KeyEvent
+          +import androidx.activity.ComponentActivity
+          +
+          +/**
+          + * The Back shortcut outside of gameplay: in menus and settings, where the game's own gamepad
+          + * handling does not see the buttons. As there, the hotkey enable button has to be held if one
+          + * is set.
+          + */
+          +class BackHotkey(private val activity: ComponentActivity) {
+          +    private var enableHeld = false
+          +    private var armedKey: Int? = null
+          +
+          +    /** True if the event belongs to the Back shortcut and has been dealt with */
+          +    fun handle(event: KeyEvent): Boolean {
+          +        val key = if (event.keyCode == 0) event.scanCode else event.keyCode
+          +        val buttons = InputMappingManager.getOutButtonsForKey(key)
+          +        val down = event.action == KeyEvent.ACTION_DOWN
+          +
+          +        if (Hotkey.ENABLE.button in buttons) {
+          +            enableHeld = down
+          +            return false
+          +        }
+          +        if (Hotkey.BACK.button !in buttons) return false
+          +
+          +        if (down) {
+          +            val enable = InputMappingManager.getMappingForButton(Hotkey.ENABLE.button)
+          +            val allowed = enable == null || enable.empty || enableHeld
+          +            if (event.repeatCount == 0 && allowed) armedKey = key
+          +            return armedKey == key
+          +        }
+          +        if (armedKey != key) return false
+          +        armedKey = null
+          +        activity.onBackPressedDispatcher.onBackPressed()
+          +        return true
+          +    }
+          +}
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/features/input/GamepadEventHandler.kt b/src/android/app/src/main/java/org/citra/citra_emu/features/input/GamepadEventHandler.kt
+          index c495143..e824d74 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/features/input/GamepadEventHandler.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/features/input/GamepadEventHandler.kt
+          @@ -8,6 +8,7 @@ import android.content.Context
+           import android.view.KeyEvent
+           import android.view.MotionEvent
+           import android.widget.Toast
+          +import androidx.activity.ComponentActivity
+           import kotlin.math.abs
+           import org.citra.citra_emu.NativeLibrary
+           import org.citra.citra_emu.R
+          @@ -39,6 +40,9 @@ class GamepadEventHandler(
+           
+               private val stickDpadSwap = StickDpadSwap()
+           
+          +    // Back acts when its button is let go, as Android's own does
+          +    private var backArmed = false
+          +
+               /** Handles the press of an input key */
+               fun handleKeyPress(event: KeyEvent): Boolean {
+                   val key = if (event.keyCode == 0) event.scanCode else event.keyCode
+          @@ -121,6 +125,9 @@ class GamepadEventHandler(
+                       if (hotkeyButtons.contains(button)) {
+                           currentlyPressedButtons.remove(button)
+                           handleHotkeyRelease(button)
+          +                if (button == Hotkey.BACK.button) {
+          +                    handled = true
+          +                }
+                           if (!currentlyPressedButtons.any { hotkeyButtons.contains(it) }) {
+                               // all hotkeys are no longer pressed
+                               hotkeyIsPressed = false
+          @@ -148,6 +155,10 @@ class GamepadEventHandler(
+           
+               fun handleHotkeyRelease(bindedButton: Int): Boolean {
+                   Log.debug("Handling hotkey button release: " + bindedButton)
+          +        if (bindedButton == Hotkey.BACK.button && backArmed) {
+          +            backArmed = false
+          +            (context as? ComponentActivity)?.onBackPressedDispatcher?.onBackPressed()
+          +        }
+                   if (bindedButton == Hotkey.TURBO_HOLD.button) {
+                       TurboHelper.setTurboEnabled(false, false)
+                   }
+          @@ -199,6 +210,8 @@ class GamepadEventHandler(
+           
+                       Hotkey.SWAP_LEFT_STICK_DPAD.button -> if (firstPress) toggleStickDpadSwap()
+           
+          +            Hotkey.BACK.button -> if (firstPress) backArmed = true
+          +
+                       else -> {}
+                   }
+                   hotkeyIsPressed = true
+          @@ -351,6 +364,8 @@ class GamepadEventHandler(
+           
+               // resets the axis->button and button->axis state
+               fun reset() {
+          +        // Letting everything go here is not a press of Back
+          +        backArmed = false
+                   heldAxisButtons.forEach {
+                       handleOutButtonsRelease(InputMappingManager.getOutButtonsForAxis(it), "")
+                   }
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/features/input/GamepadHelper.kt b/src/android/app/src/main/java/org/citra/citra_emu/features/input/GamepadHelper.kt
+          index f5f24ff..841c1d1 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/features/input/GamepadHelper.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/features/input/GamepadHelper.kt
+          @@ -378,7 +378,8 @@ object GamepadHelper {
+                   InputMappingSetting.HOTKEY_TURBO_TOGGLE,
+                   InputMappingSetting.HOTKEY_TURBO_HOLD,
+                   InputMappingSetting.HOTKEY_COMBO_BUTTON,
+          -        InputMappingSetting.HOTKEY_SWAP_LEFT_STICK_DPAD
+          +        InputMappingSetting.HOTKEY_SWAP_LEFT_STICK_DPAD,
+          +        InputMappingSetting.HOTKEY_BACK
+               )
+               val hotkeyTitles = listOf(
+                   R.string.controller_hotkey_enable_button,
+          @@ -391,7 +392,8 @@ object GamepadHelper {
+                   R.string.turbo_toggle_hotkey,
+                   R.string.turbo_hold_hotkey,
+                   R.string.button_combo,
+          -        R.string.swap_left_stick_dpad
+          +        R.string.swap_left_stick_dpad,
+          +        R.string.hotkey_back
+               )
+           
+               // These keys are no longer used in active code with new installs. Preserved here solely
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/features/input/Hotkey.kt b/src/android/app/src/main/java/org/citra/citra_emu/features/input/Hotkey.kt
+          index 30a0933..3268fdb 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/features/input/Hotkey.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/features/input/Hotkey.kt
+          @@ -15,5 +15,6 @@ enum class Hotkey(val button: Int) {
+               ENABLE(10008),
+               TURBO_HOLD(10009),
+               COMBO_BUTTON(10010),
+          -    SWAP_LEFT_STICK_DPAD(10011)
+          +    SWAP_LEFT_STICK_DPAD(10011),
+          +    BACK(10012)
+           }
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/features/settings/SettingKeys.kt b/src/android/app/src/main/java/org/citra/citra_emu/features/settings/SettingKeys.kt
+          index 4394660..1948674 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/features/settings/SettingKeys.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/features/settings/SettingKeys.kt
+          @@ -207,4 +207,5 @@ object SettingKeys {
+               external fun hotkey_enable(): String
+               external fun hotkey_combo_button(): String
+               external fun hotkey_swap_left_stick_dpad(): String
+          +    external fun hotkey_back(): String
+           }
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/features/settings/model/InputMappingSetting.kt b/src/android/app/src/main/java/org/citra/citra_emu/features/settings/model/InputMappingSetting.kt
+          index ab16b08..bfc097d 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/features/settings/model/InputMappingSetting.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/features/settings/model/InputMappingSetting.kt
+          @@ -196,6 +196,11 @@ enum class InputMappingSetting(
+                   SettingKeys.hotkey_swap_left_stick_dpad(),
+                   CitraSettings.SECTION_CONTROLS,
+                   outKey = Hotkey.SWAP_LEFT_STICK_DPAD.button
+          +    ),
+          +    HOTKEY_BACK(
+          +        SettingKeys.hotkey_back(),
+          +        CitraSettings.SECTION_CONTROLS,
+          +        outKey = Hotkey.BACK.button
+               );
+           
+               /** Parse a configuration string into an input binding */
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/features/settings/ui/SettingsActivity.kt b/src/android/app/src/main/java/org/citra/citra_emu/features/settings/ui/SettingsActivity.kt
+          index 0d331fd..17b20ae 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/features/settings/ui/SettingsActivity.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/features/settings/ui/SettingsActivity.kt
+          @@ -4,9 +4,11 @@
+           
+           package org.citra.citra_emu.features.settings.ui
+           
+          +import android.annotation.SuppressLint
+           import android.content.Context
+           import android.content.Intent
+           import android.os.Bundle
+          +import android.view.KeyEvent
+           import android.view.View
+           import android.view.ViewGroup.MarginLayoutParams
+           import android.widget.Toast
+          @@ -23,6 +25,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
+           import org.citra.citra_emu.NativeLibrary
+           import org.citra.citra_emu.R
+           import org.citra.citra_emu.databinding.ActivitySettingsBinding
+          +import org.citra.citra_emu.features.input.BackHotkey
+           import org.citra.citra_emu.features.settings.model.CitraSettings
+           import org.citra.citra_emu.features.settings.model.SettingsViewModel
+           import org.citra.citra_emu.features.settings.model.StringSetting
+          @@ -43,6 +46,12 @@ class SettingsActivity :
+               // the activity will work with the fresh Settings() object created and stored in the viewmodel
+               override val editingSettings: CitraSettings get() = settingsViewModel.editingSettings
+           
+          +    private val backHotkey = BackHotkey(this)
+          +
+          +    @SuppressLint("RestrictedApi")
+          +    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+          +        backHotkey.handle(event) || super.dispatchKeyEvent(event)
+          +
+               override fun onCreate(savedInstanceState: Bundle?) {
+                   RefreshRateUtil.enforceRefreshRate(this)
+           
           diff --git a/src/android/app/src/main/java/org/citra/citra_emu/features/updatechecker/UpdateChecker.kt b/src/android/app/src/main/java/org/citra/citra_emu/features/updatechecker/UpdateChecker.kt
           index 010d61e..0b93699 100644
           --- a/src/android/app/src/main/java/org/citra/citra_emu/features/updatechecker/UpdateChecker.kt
@@ -717,18 +961,37 @@ jobs:
                        var hasActiveButtons = false
                        for (button in overlayButtons) {
           diff --git a/src/android/app/src/main/java/org/citra/citra_emu/ui/main/MainActivity.kt b/src/android/app/src/main/java/org/citra/citra_emu/ui/main/MainActivity.kt
-          index ac06805..1a563af 100644
+          index ac06805..b06ae8b 100644
           --- a/src/android/app/src/main/java/org/citra/citra_emu/ui/main/MainActivity.kt
           +++ b/src/android/app/src/main/java/org/citra/citra_emu/ui/main/MainActivity.kt
-          @@ -43,6 +43,7 @@ import kotlin.time.Duration.Companion.milliseconds
-           import kotlin.time.TimeSource
-           import kotlinx.coroutines.launch
+          @@ -5,12 +5,14 @@
+           package org.citra.citra_emu.ui.main
+           
+           import android.Manifest
+          +import android.annotation.SuppressLint
+           import android.content.Intent
+           import android.content.pm.PackageManager
+           import android.net.Uri
+           import android.os.Build
+           import android.os.Bundle
+           import android.os.Environment
+          +import android.view.KeyEvent
+           import android.view.View
+           import android.view.ViewGroup.MarginLayoutParams
+           import android.view.WindowManager
+          @@ -45,9 +47,11 @@ import kotlinx.coroutines.launch
            import org.citra.citra_emu.BuildConfig
-          +import org.citra.citra_emu.activities.EmulationActivity
            import org.citra.citra_emu.NativeLibrary
            import org.citra.citra_emu.R
+          +import org.citra.citra_emu.activities.EmulationActivity
            import org.citra.citra_emu.contracts.OpenFileResultContract
-          @@ -63,6 +64,7 @@ import org.citra.citra_emu.utils.CitraDirectoryUtils
+           import org.citra.citra_emu.databinding.ActivityMainBinding
+           import org.citra.citra_emu.dialogs.NetPlayDialog
+          +import org.citra.citra_emu.features.input.BackHotkey
+           import org.citra.citra_emu.features.input.GamepadHelper
+           import org.citra.citra_emu.features.settings.model.CitraSettings
+           import org.citra.citra_emu.features.settings.ui.SettingsActivity
+          @@ -63,6 +67,7 @@ import org.citra.citra_emu.utils.CitraDirectoryUtils
            import org.citra.citra_emu.utils.DirectoryInitialization
            import org.citra.citra_emu.utils.FileBrowserHelper
            import org.citra.citra_emu.utils.InsetsHelper
@@ -736,9 +999,16 @@ jobs:
            import org.citra.citra_emu.utils.PermissionsHandler
            import org.citra.citra_emu.utils.RefreshRateUtil
            import org.citra.citra_emu.utils.ThemeUtil
-          @@ -84,6 +86,18 @@ class MainActivity :
+          @@ -83,7 +88,25 @@ class MainActivity :
+                   const val KEY_SETUP_CURRENT_PAGE = "SetupCurrentPage"
                }
            
+          +    private val backHotkey = BackHotkey(this)
+          +
+          +    @SuppressLint("RestrictedApi")
+          +    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+          +        backHotkey.handle(event) || super.dispatchKeyEvent(event)
+          +
                override fun onCreate(savedInstanceState: Bundle?) {
           +        // When a game is already running, reveal it instead of building a new game list on top.
           +        // super.onCreate() must run before finish(); the normal path below calls it late (after
@@ -755,7 +1025,7 @@ jobs:
                    RefreshRateUtil.enforceRefreshRate(this)
            
                    val splashScreen = installSplashScreen()
-          @@ -221,6 +235,20 @@ class MainActivity :
+          @@ -221,6 +244,20 @@ class MainActivity :
                    super.onResume()
                }
            
@@ -776,8 +1046,55 @@ jobs:
                override fun onDestroy() {
                    super.onDestroy()
                }
+          diff --git a/src/android/app/src/main/jni/default_ini.h b/src/android/app/src/main/jni/default_ini.h
+          index 88be74e..cbaa414 100644
+          --- a/src/android/app/src/main/jni/default_ini.h
+          +++ b/src/android/app/src/main/jni/default_ini.h
+          @@ -122,6 +122,7 @@ static const char* android_config_default_file_content = (BOOST_HANA_STRING(R"(
+           )") DECLARE_KEY(hotkey_turbo_hold) BOOST_HANA_STRING(R"(
+           )") DECLARE_KEY(hotkey_combo_button) BOOST_HANA_STRING(R"(
+           )") DECLARE_KEY(hotkey_swap_left_stick_dpad) BOOST_HANA_STRING(R"(
+          +)") DECLARE_KEY(hotkey_back) BOOST_HANA_STRING(R"(
+           
+           [Core]
+           # Whether to use the Just-In-Time (JIT) compiler for CPU emulation
+          diff --git a/src/android/app/src/main/jni/emu_window/emu_window.cpp b/src/android/app/src/main/jni/emu_window/emu_window.cpp
+          index e584405..0d114a6 100644
+          --- a/src/android/app/src/main/jni/emu_window/emu_window.cpp
+          +++ b/src/android/app/src/main/jni/emu_window/emu_window.cpp
+          @@ -63,8 +63,22 @@ bool EmuWindow_Android::OnSurfaceChanged(ANativeWindow* surface) {
+               return true;
+           }
+           
+          +void EmuWindow_Android::ToPicture(int& x, int& y) const {
+          +    const auto& layout = GetFramebufferLayout();
+          +    const int sx = x;
+          +    const int sy = y;
+          +    if (layout.content_rotation == 90) {
+          +        x = sy;
+          +        y = static_cast<int>(layout.height) - sx;
+          +    } else if (layout.content_rotation == 270) {
+          +        x = static_cast<int>(layout.width) - sy;
+          +        y = sx;
+          +    }
+          +}
+          +
+           bool EmuWindow_Android::OnTouchEvent(int x, int y, bool pressed) {
+               if (pressed) {
+          +        ToPicture(x, y);
+                   return TouchPressed((unsigned)std::max(x, 0), (unsigned)std::max(y, 0));
+               }
+           
+          @@ -73,6 +87,7 @@ bool EmuWindow_Android::OnTouchEvent(int x, int y, bool pressed) {
+           }
+           
+           void EmuWindow_Android::OnTouchMoved(int x, int y) {
+          +    ToPicture(x, y);
+               TouchMoved((unsigned)std::max(x, 0), (unsigned)std::max(y, 0));
+           }
+           
           diff --git a/src/android/app/src/main/jni/emu_window/emu_window.h b/src/android/app/src/main/jni/emu_window/emu_window.h
-          index d86a3fe..333b840 100644
+          index d86a3fe..52e4b44 100644
           --- a/src/android/app/src/main/jni/emu_window/emu_window.h
           +++ b/src/android/app/src/main/jni/emu_window/emu_window.h
           @@ -17,6 +17,11 @@ class System;
@@ -792,8 +1109,18 @@ jobs:
                EmuWindow_Android(ANativeWindow* surface, bool is_secondary = false);
                ~EmuWindow_Android();
            
+          @@ -47,6 +52,9 @@ public:
+               virtual void StopPresenting() {}
+           
+           protected:
+          +    /// Turns a position on the surface into one in the picture (see content_rotation)
+          +    void ToPicture(int& x, int& y) const;
+          +
+               void OnFramebufferSizeChanged();
+           
+               void ReportFrameWork();
           diff --git a/src/android/app/src/main/jni/native.cpp b/src/android/app/src/main/jni/native.cpp
-          index 879a60e..9963545 100644
+          index 879a60e..71abacd 100644
           --- a/src/android/app/src/main/jni/native.cpp
           +++ b/src/android/app/src/main/jni/native.cpp
           @@ -41,6 +41,7 @@
@@ -871,7 +1198,7 @@ jobs:
            #else
                    // TODO: Add a null renderer backend for this, perhaps.
            #error "At least one renderer must be enabled."
-          @@ -586,37 +600,38 @@ void Java_org_citra_citra_1emu_NativeLibrary_secondarySurfaceChanged(JNIEnv* env
+          @@ -586,37 +600,50 @@ void Java_org_citra_citra_1emu_NativeLibrary_secondarySurfaceChanged(JNIEnv* env
                                                                                 jobject surf) {
                std::scoped_lock lock(surface_mutex);
            
@@ -893,7 +1220,11 @@ jobs:
           -    if (secondary_window) {
           -        // Second window already created, so update it
           -        notify = secondary_window->OnSurfaceChanged(s_secondary_surface);
-          -
+          +    if (!s_secondary_surface || !secondary_window) {
+          +        // With no window yet, the wait at game start picks the surface up
+          +        return;
+          +    }
+           
           -        // Log the dimensions for debugging
           -        int32_t width = ANativeWindow_getWidth(s_secondary_surface);
           -        int32_t height = ANativeWindow_getHeight(s_secondary_surface);
@@ -901,13 +1232,6 @@ jobs:
           -    } else {
           -        LOG_WARNING(Frontend,
           -                    "Second Window does not exist in native.cpp but surface changed. Ignoring.");
-          +    if (!s_secondary_surface || !secondary_window) {
-          +        // With no window yet, the wait at game start picks the surface up
-          +        return;
-               }
-           
-          -    if (notify && system.IsPoweredOn()) {
-          -        system.GPU().Renderer().NotifySurfaceChanged(true);
           +    secondary_window->SetVisible(s_secondary_display_shown);
           +    if (secondary_window->OnSurfaceChanged(s_secondary_surface)) {
           +        auto& system = Core::System::GetInstance();
@@ -916,6 +1240,20 @@ jobs:
           +        }
                }
           +    LOG_INFO(Frontend, "Secondary surface changed");
+          +}
+           
+          -    if (notify && system.IsPoweredOn()) {
+          -        system.GPU().Renderer().NotifySurfaceChanged(true);
+          +void Java_org_citra_citra_1emu_NativeLibrary_setDisplayRotations([[maybe_unused]] JNIEnv* env,
+          +                                                                 [[maybe_unused]] jobject obj,
+          +                                                                 jint main_degrees,
+          +                                                                 jint second_degrees) {
+          +    std::scoped_lock lock(surface_mutex);
+          +    Layout::android_main_rotation.store(static_cast<u32>(main_degrees));
+          +    Layout::android_second_rotation.store(static_cast<u32>(second_degrees));
+          +    if (secondary_window && s_secondary_surface) {
+          +        secondary_window->RefreshLayout();
+               }
           +}
            
           -    LOG_INFO(Frontend, "Secondary Surface changed");
@@ -930,7 +1268,7 @@ jobs:
            }
            
            void Java_org_citra_citra_1emu_NativeLibrary_secondaryDisplayShown([[maybe_unused]] JNIEnv* env,
-          @@ -625,6 +640,11 @@ void Java_org_citra_citra_1emu_NativeLibrary_secondaryDisplayShown([[maybe_unuse
+          @@ -625,6 +652,11 @@ void Java_org_citra_citra_1emu_NativeLibrary_secondaryDisplayShown([[maybe_unuse
                std::scoped_lock lock(surface_mutex);
            
                s_secondary_display_shown = shown;
@@ -942,7 +1280,7 @@ jobs:
                if (secondary_window) {
                    secondary_window->SetVisible(shown);
                }
-          @@ -634,12 +654,16 @@ void Java_org_citra_citra_1emu_NativeLibrary_secondarySurfaceDestroyed(
+          @@ -634,12 +666,16 @@ void Java_org_citra_citra_1emu_NativeLibrary_secondarySurfaceDestroyed(
                JNIEnv* env, [[maybe_unused]] jobject obj) {
                std::scoped_lock lock(surface_mutex);
            
@@ -961,6 +1299,18 @@ jobs:
            }
            
            void Java_org_citra_citra_1emu_NativeLibrary_surfaceDestroyed([[maybe_unused]] JNIEnv* env,
+          diff --git a/src/android/app/src/main/res/values/strings.xml b/src/android/app/src/main/res/values/strings.xml
+          index 14d6f29..ea25a1b 100644
+          --- a/src/android/app/src/main/res/values/strings.xml
+          +++ b/src/android/app/src/main/res/values/strings.xml
+          @@ -190,6 +190,7 @@
+               <string name="turbo_enabled_toast">Turbo Speed Enabled</string>
+               <string name="turbo_disabled_toast">Turbo Speed Disabled</string>
+               <string name="swap_left_stick_dpad">Swap Left Stick and D-Pad</string>
+          +    <string name="hotkey_back">Back</string>
+               <string name="swap_left_stick_dpad_description">The D-pad of the controller moves the Circle Pad, and its left stick presses the D-Pad. On-screen controls stay as they are.</string>
+               <string name="left_stick_dpad_swapped_toast">Left Stick and D-Pad Swapped</string>
+               <string name="left_stick_dpad_normal_toast">Left Stick and D-Pad Back to Normal</string>
           diff --git a/src/android/app/src/plus/res/values/strings.xml b/src/android/app/src/plus/res/values/strings.xml
           new file mode 100644
           index 0000000..297bd4b
@@ -972,10 +1322,18 @@ jobs:
           +    <string name="app_name" translatable="false">Azahar RF Plus</string>
           +</resources>
           diff --git a/src/core/frontend/emu_window.cpp b/src/core/frontend/emu_window.cpp
-          index c36e2a5..df91b69 100644
+          index c36e2a5..d11e15e 100644
           --- a/src/core/frontend/emu_window.cpp
           +++ b/src/core/frontend/emu_window.cpp
-          @@ -125,6 +125,12 @@ void EmuWindow::CreateTouchState() {
+          @@ -4,6 +4,7 @@
+           
+           #include <cmath>
+           #include <mutex>
+          +#include "common/logging/log.h"
+           #include "common/settings.h"
+           #include "core/3ds.h"
+           #include "core/frontend/emu_window.h"
+          @@ -125,6 +126,12 @@ void EmuWindow::CreateTouchState() {
            }
            
            bool EmuWindow::TouchPressed(unsigned framebuffer_x, unsigned framebuffer_y) {
@@ -988,7 +1346,15 @@ jobs:
                if (!framebuffer_layout.IsWithinTouchscreen(framebuffer_x, framebuffer_y))
                    return false;
                Settings::StereoRenderOption render_3d_mode = get3DMode();
-          @@ -272,6 +278,12 @@ void EmuWindow::UpdateCurrentFramebufferLayout(u32 width, u32 height, bool is_po
+          @@ -208,6 +215,7 @@ void EmuWindow::UpdateCurrentFramebufferLayout(u32 width, u32 height, bool is_po
+               if (render_full_stereo) {
+                   width = width / 2;
+               }
+          +    u32 content_rotation = 0;
+               if (is_portrait_mode) {
+                   switch (portrait_layout_option) {
+                   case Settings::PortraitLayoutOption::PortraitTopFullWidth:
+          @@ -272,10 +280,23 @@ void EmuWindow::UpdateCurrentFramebufferLayout(u32 width, u32 height, bool is_po
                if (is_secondary) {
                    layout = Layout::AndroidSecondaryLayout(width, height);
                }
@@ -996,16 +1362,36 @@ jobs:
           +        // Bottom screen on the phone, top screen on the second one, each as large as it
           +        // fits and in the middle. Swap Screens exchanges them.
           +        const bool shows_bottom = Settings::values.swap_screen.GetValue() != !is_secondary;
-          +        layout = Layout::SingleFrameLayout(width, height, shows_bottom, false, true);
+          +        if (is_secondary && height > width) {
+          +            content_rotation = Layout::AndroidPortraitTurn();
+          +        }
+          +        const bool sideways = content_rotation != 0;
+          +        layout = Layout::SingleFrameLayout(sideways ? height : width, sideways ? width : height,
+          +                                           shows_bottom, false, true);
+          +        LOG_INFO(Frontend, "Dual screen {}: surface {}x{}, picture turned by {} degrees",
+          +                 is_secondary ? "second" : "main", width, height, content_rotation);
           +    }
            #endif
            
                if (render_full_stereo) {
+          -        layout.width = width * 2;
+          +        layout.width = (content_rotation != 0 ? layout.width : width) * 2;
+               }
+               UpdateMinimumWindowSize(min_size);
+           
+          @@ -283,6 +304,7 @@ void EmuWindow::UpdateCurrentFramebufferLayout(u32 width, u32 height, bool is_po
+                   layout = Layout::GetCardboardSettings(layout);
+               }
+               layout.render_3d_mode = stereo_option;
+          +    layout.content_rotation = content_rotation;
+               NotifyFramebufferLayoutChanged(layout);
+           }
+           
           diff --git a/src/core/frontend/framebuffer_layout.h b/src/core/frontend/framebuffer_layout.h
-          index 9064bd4..17464c2 100644
+          index 9064bd4..4ebf6ec 100644
           --- a/src/core/frontend/framebuffer_layout.h
           +++ b/src/core/frontend/framebuffer_layout.h
-          @@ -4,12 +4,16 @@
+          @@ -4,12 +4,31 @@
            
            #pragma once
            
@@ -1019,9 +1405,63 @@ jobs:
           +/// Android: a second screen is in use, the main window and it show one 3DS screen each
           +inline std::atomic<bool> android_dual_screen{false};
           +
+          +/// Android: how far each display's content is turned from the panel's natural way up, in degrees
+          +inline std::atomic<u32> android_main_rotation{0};
+          +inline std::atomic<u32> android_second_rotation{0};
+          +
+          +/// Degrees (clockwise) to turn the picture for a second surface that stayed portrait while the
+          +/// phone is held in landscape, as the LG G8X Dual Screen's does
+          +inline u32 AndroidPortraitTurn() {
+          +    const u32 main = android_main_rotation.load();
+          +    const u32 turn = (main + 360 - android_second_rotation.load()) % 360;
+          +    if (turn == 90 || turn == 270) {
+          +        return turn;
+          +    }
+          +    return main == 270 ? 270 : 90;
+          +}
+          +
            /// Orientation of the 3DS displays
            enum class DisplayOrientation {
                Landscape,        // Default orientation of the 3DS
+          @@ -45,6 +64,9 @@ struct FramebufferLayout {
+               float top_opacity = 1.0f;
+               float bottom_opacity = 1.0f;
+               bool additional_screen_is_bottom = false;
+          +    // The whole picture turned by so many degrees (clockwise) on the surface. width and height
+          +    // above are those of the picture before turning.
+          +    u32 content_rotation = 0;
+               Common::Rectangle<u32> additional_screen;
+               CardboardSettings cardboard;
+           
+          diff --git a/src/video_core/renderer_base.cpp b/src/video_core/renderer_base.cpp
+          index 552bf53..fd2fc7d 100644
+          --- a/src/video_core/renderer_base.cpp
+          +++ b/src/video_core/renderer_base.cpp
+          @@ -179,7 +179,7 @@ bool SameLayout(const Layout::FramebufferLayout& a, const Layout::FramebufferLay
+                      a.additional_screen_enabled == b.additional_screen_enabled &&
+                      a.additional_screen_is_bottom == b.additional_screen_is_bottom &&
+                      a.additional_screen == b.additional_screen && a.top_opacity == b.top_opacity &&
+          -           a.bottom_opacity == b.bottom_opacity;
+          +           a.bottom_opacity == b.bottom_opacity && a.content_rotation == b.content_rotation;
+           }
+           
+           } // Anonymous namespace
+          diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+          index ab8dbce..28273f6 100644
+          --- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+          +++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+          @@ -639,9 +639,9 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
+                           // There is nothing to show it on
+                           return;
+                       }
+          -            frame_rotation = frame->rotation;
+          +            frame_rotation = (frame->rotation + layout.content_rotation) % 360;
+                   } else {
+          -            frame_rotation = window.PreRotation();
+          +            frame_rotation = (window.PreRotation() + layout.content_rotation) % 360;
+                       const bool sideways = frame_rotation == 90 || frame_rotation == 270;
+                       u32 frame_width = sideways ? layout.height : layout.width;
+                       u32 frame_height = sideways ? layout.width : layout.height;
           diff --git a/src/video_core/renderer_vulkan/vk_platform.cpp b/src/video_core/renderer_vulkan/vk_platform.cpp
           index 352aba4..b3ad699 100644
           --- a/src/video_core/renderer_vulkan/vk_platform.cpp
@@ -1038,19 +1478,92 @@ jobs:
                        .window = reinterpret_cast<ANativeWindow*>(window_info.render_surface),
                    };
           diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
-          index fd04e0e..fe688aa 100644
+          index fd04e0e..1185038 100644
           --- a/src/video_core/renderer_vulkan/vk_present_window.cpp
           +++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
-          @@ -906,6 +906,8 @@ void PresentWindow::NotifySurfaceChanged() {
+          @@ -719,16 +719,27 @@ void PresentWindow::DirectPresentThread(std::stop_token token) {
+                       };
+                       if (pause.count() != 0 && !has_frame()) {
+                           frame_cv.wait_for(lock, pause, [&] {
+          -                    return has_frame() || token.stop_requested() ||
+          +                    return has_frame() || token.stop_requested() || surface_pending.load() ||
+          +                           recreate_requested.load() ||
+                                      (waits_for_image && images_drawn_into == 0);
+                           });
+                       } else {
+                           Common::CondvarWait(frame_cv, lock, token,
+          -                                    [&] { return has_frame() || wants_image(); });
+          +                                    [&] {
+          +                                        return has_frame() || wants_image() ||
+          +                                               surface_pending.load() || recreate_requested.load();
+          +                                    });
+                       }
+                       if (token.stop_requested()) {
+                           return;
+                       }
+          +            if (surface_pending.load() || recreate_requested.load()) {
+          +                lock.unlock();
+          +                LOG_INFO(Render_Vulkan, "The window's surface changed: making its images anew");
+          +                pause = std::chrono::milliseconds{0};
+          +                RemakeImages(surface_pending.load(), token);
+          +                continue;
+          +            }
+                       if (has_frame()) {
+                           frame = present_queue.front();
+                           present_queue.pop();
+          @@ -824,12 +835,18 @@ bool PresentWindow::RemakeImages(bool new_surface, std::stop_token token) {
+           #ifdef ANDROID
+                       std::unique_lock lock{recreate_surface_mutex};
+                       Common::CondvarWait(recreate_surface_cv, lock, token,
+          -                                [this] { return surface != next_surface; });
+          +                                [this] {
+          +                                    return surface != next_surface || recreate_requested.load();
+          +                                });
+                       if (token.stop_requested()) {
+                           return false;
+                       }
+          +            recreate_requested = false;
+          +            surface_pending = false;
+                       surface = next_surface;
+           #endif
+          +        } else {
+          +            recreate_requested = false;
+                   }
+                   {
+                       // What was drawn into the images there were is not shown any more. Whoever draws into
+          @@ -906,6 +923,15 @@ void PresentWindow::NotifySurfaceChanged() {
                // vulkan ErrorNativeWindowInUseKHR.
                void* const render_surface = emu_window.GetWindowInfo().render_surface;
                if (render_surface == last_render_surface) {
           +        recreate_requested = true;
-          +        recreate_surface_cv.notify_one();
+          +        if (front_buffer) {
+          +            front_buffer->OnSurfaceLost();
+          +        }
+          +        recreate_surface_cv.notify_all();
+          +        {
+          +            std::scoped_lock queue_lock{queue_mutex};
+          +        }
+          +        frame_cv.notify_all();
                    return;
                }
                last_render_surface = render_surface;
-          @@ -931,7 +933,9 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
+          @@ -921,7 +947,14 @@ void PresentWindow::NotifySurfaceChanged() {
+               }
+           
+               next_surface = CreateSurface(instance.GetInstance(), emu_window);
+          -    recreate_surface_cv.notify_one();
+          +    surface_pending = true;
+          +    recreate_surface_cv.notify_all();
+          +    // (The thread that presents may be asleep waiting for frames, which no longer come when the
+          +    // images of the old surface are gone)
+          +    {
+          +        std::scoped_lock queue_lock{queue_mutex};
+          +    }
+          +    frame_cv.notify_all();
+           #endif
+           }
+           
+          @@ -931,7 +964,10 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
            #ifdef ANDROID
                    if (new_surface) {
                        std::unique_lock lock{recreate_surface_mutex};
@@ -1058,15 +1571,16 @@ jobs:
           +            recreate_surface_cv.wait(
           +                lock, [this]() { return surface != next_surface || recreate_requested.load(); });
           +            recreate_requested = false;
+          +            surface_pending = false;
                        surface = next_surface;
                    }
            #endif
-          @@ -950,6 +954,12 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
+          @@ -950,6 +986,12 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
                    recreate_swapchain(false);
                }
            
           +#ifdef ANDROID
-          +    if (recreate_requested.load()) [[unlikely]] {
+          +    if (recreate_requested.load() || surface_pending.load()) [[unlikely]] {
           +        recreate_swapchain();
           +    }
           +#endif
@@ -1075,16 +1589,18 @@ jobs:
                    const vk::Extent2D front_extent = swapchain.GetExtent();
                    const FrontBuffer::FrameInput front_in{
           diff --git a/src/video_core/renderer_vulkan/vk_present_window.h b/src/video_core/renderer_vulkan/vk_present_window.h
-          index ee97a14..449191a 100644
+          index ee97a14..7adc3f2 100644
           --- a/src/video_core/renderer_vulkan/vk_present_window.h
           +++ b/src/video_core/renderer_vulkan/vk_present_window.h
-          @@ -241,6 +241,9 @@ private:
+          @@ -241,6 +241,11 @@ private:
                std::atomic_bool can_pace{};
                u32 next_present_id{};
                void* last_render_surface{};
           +    // Set when the current window was resized in place, so that the present thread recreates
           +    // the swapchain although the VkSurface is the same
           +    std::atomic<bool> recreate_requested{false};
+          +    // Set when there is a new VkSurface in next_surface that has not been taken over yet
+          +    std::atomic<bool> surface_pending{false};
                GpuSpanMeter copy_meter;
            
                bool draws_into_swapchain{};
