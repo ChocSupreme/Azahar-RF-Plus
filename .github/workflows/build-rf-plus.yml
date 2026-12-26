@@ -95,7 +95,7 @@ jobs:
                 * Unpauses emulation from a paused state.
                 */
           diff --git a/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt b/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt
-          index 6d79eb0..09a0217 100644
+          index 6d79eb0..a218c83 100644
           --- a/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt
           +++ b/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt
           @@ -6,6 +6,7 @@ package org.citra.citra_emu.activities
@@ -149,7 +149,7 @@ jobs:
                    emulationViewModel.setEmulationStarted(false)
            
                    processGame = GameHelper.getGameFromIntent(this, intent)
-          @@ -304,11 +309,21 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -304,15 +309,21 @@ class EmulationActivity : AppCompatActivity() {
                            applyOrientationSettings()
                        }
                    }
@@ -160,19 +160,19 @@ jobs:
                    super.onResume()
                }
            
-          +    override fun onPause() {
-          +        isForeground = false
-          +        SecondaryDisplayActivity.sendToBack()
-          +        super.onPause()
-          +    }
-          +
                override fun onStop() {
           -        secondaryDisplayManager.releasePresentation()
           +        secondaryDisplayManager.releaseSecondaryOutput()
                    super.onStop()
                }
            
-          @@ -347,7 +362,7 @@ class EmulationActivity : AppCompatActivity() {
+               override fun onPause() {
+          +        isForeground = false
+          +        SecondaryDisplayActivity.sendToBack()
+                   gamepadEventHandler.reset()
+                   super.onPause()
+               }
+          @@ -347,7 +358,7 @@ class EmulationActivity : AppCompatActivity() {
                    NativeLibrary.playTimeManagerStop()
                    isEmulationRunning = false
                    instance = null
@@ -181,7 +181,7 @@ jobs:
                    secondaryDisplayManager.releaseVD()
            
                    if (isFinishing) {
-          @@ -424,11 +439,8 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -424,11 +435,8 @@ class EmulationActivity : AppCompatActivity() {
                    val attributes = window.attributes
            
                    attributes.layoutInDisplayCutoutMode =
@@ -195,7 +195,7 @@ jobs:
            
                    window.attributes = attributes
            
-          @@ -442,7 +454,8 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -442,7 +450,8 @@ class EmulationActivity : AppCompatActivity() {
                }
            
                fun applyOrientationSettings() {
@@ -205,7 +205,7 @@ jobs:
                }
            
                // Gets button presses
-          @@ -544,5 +557,9 @@ class EmulationActivity : AppCompatActivity() {
+          @@ -544,5 +553,9 @@ class EmulationActivity : AppCompatActivity() {
                    private var instance: EmulationActivity? = null
                    var processGame: Game? = null
                    fun isRunning(): Boolean = instance?.isEmulationRunning ?: false
