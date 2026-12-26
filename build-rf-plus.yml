@@ -1,0 +1,1138 @@
+name: Build Azahar RF Plus
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build-rf-plus.yml']
+
+env:
+  RF_TAG: 097eb754f-rc
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get Azahar RF source
+        uses: actions/checkout@v4
+        with:
+          repository: rfandango/azahar-rf
+          ref: ${{ env.RF_TAG }}
+          submodules: recursive
+
+      - name: Apply the Plus patch
+        run: |
+          cat > "$RUNNER_TEMP/plus.patch" <<'PATCH_END'
+          diff --git a/src/android/app/build.gradle.kts b/src/android/app/build.gradle.kts
+          index 211e63e..ea55734 100644
+          --- a/src/android/app/build.gradle.kts
+          +++ b/src/android/app/build.gradle.kts
+          @@ -21,7 +21,7 @@ plugins {
+            * next 680 years.
+            */
+           val autoVersion = (((System.currentTimeMillis() / 1000) - 1451606400) / 10).toInt()
+          -val abiFilter = listOf("arm64-v8a", "x86_64")
+          +val abiFilter = listOf("arm64-v8a")
+           
+           val downloadedJniLibsPath = "${layout.buildDirectory.get().asFile.path}/downloadedJniLibs"
+           
+          @@ -234,6 +234,12 @@ android {
+                       // Azahar (org.azahar_emu.azahar). Its name is in src/vanilla/res.
+                       applicationId = "io.github.rfandango.azahar"
+                   }
+          +        // Azahar RF with LG G8X Dual Screen support. Installs next to Azahar RF.
+          +        register("plus") {
+          +            dimension = "version"
+          +            versionNameSuffix = "-plus"
+          +            applicationId = "io.github.rfandango.azahar.plus"
+          +        }
+                   register("googlePlay") {
+                       dimension = "version"
+                       versionNameSuffix = "-googleplay"
+          diff --git a/src/android/app/src/main/AndroidManifest.xml b/src/android/app/src/main/AndroidManifest.xml
+          index c323c98..a7ba928 100644
+          --- a/src/android/app/src/main/AndroidManifest.xml
+          +++ b/src/android/app/src/main/AndroidManifest.xml
+          @@ -71,6 +71,7 @@
+           
+                   <activity
+                       android:name="org.citra.citra_emu.activities.EmulationActivity"
+          +            android:screenOrientation="sensorLandscape"
+                       android:exported="true"
+                       android:theme="@style/Theme.Citra.Main"
+                       android:launchMode="singleTop">
+          @@ -95,6 +96,17 @@
+                   <receiver
+                       android:name="org.citra.citra_emu.features.updatechecker.UpdateInstallReceiver"
+                       android:exported="false" />
+          +
+          +        <!-- Hosts the secondary 3DS screen on displays that cannot use Presentation
+          +             (e.g. LG G8X Dual Screen); launched onto the target display at runtime. -->
+          +        <activity
+          +            android:name="org.citra.citra_emu.display.SecondaryDisplayActivity"
+          +            android:exported="false"
+          +            android:theme="@style/Theme.Citra.Main"
+          +            android:resizeableActivity="true"
+          +            android:launchMode="singleInstance"
+          +            android:excludeFromRecents="true"
+          +            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode" />
+               </application>
+           
+           </manifest>
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/NativeLibrary.kt b/src/android/app/src/main/java/org/citra/citra_emu/NativeLibrary.kt
+          index 51e857d..4034d5f 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/NativeLibrary.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/NativeLibrary.kt
+          @@ -190,6 +190,12 @@ object NativeLibrary {
+                */
+               external fun secondaryDisplayShown(shown: Boolean)
+           
+          +    /**
+          +     * Tells the native layer whether a secondary display host is expected to provide a surface,
+          +     * so game start waits briefly for a late-arriving second screen instead of starting without it.
+          +     */
+          +    external fun setSecondaryHostExpected(expected: Boolean)
+          +
+               /**
+                * Unpauses emulation from a paused state.
+                */
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt b/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt
+          index 6d79eb0..09a0217 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/activities/EmulationActivity.kt
+          @@ -6,6 +6,7 @@ package org.citra.citra_emu.activities
+           
+           import android.Manifest.permission
+           import android.annotation.SuppressLint
+          +import android.content.Context
+           import android.content.Intent
+           import android.content.pm.ActivityInfo
+           import android.content.pm.PackageManager
+          @@ -38,6 +39,7 @@ import org.citra.citra_emu.display.ScreenAdjustmentUtil
+           import org.citra.citra_emu.display.SecondaryDisplay
+           import org.citra.citra_emu.features.input.GamepadEventHandler
+           import org.citra.citra_emu.features.input.GamepadHelper
+          +import org.citra.citra_emu.display.SecondaryDisplayActivity
+           import org.citra.citra_emu.features.settings.model.BooleanSetting
+           import org.citra.citra_emu.features.settings.model.CitraSettings
+           import org.citra.citra_emu.features.settings.model.IntSetting
+          @@ -89,6 +91,7 @@ class EmulationActivity : AppCompatActivity() {
+               private var isRotationBlocked: Boolean = true
+               private var isEmulationRunning: Boolean = false
+               private var isEmulationReady: Boolean = false
+          +    private var isForeground: Boolean = false
+           
+               private fun ensureUserDirectoryReady(): Boolean {
+                   if (DirectoryInitialization.areCitraDirectoriesReady()) return true
+          @@ -123,7 +126,7 @@ class EmulationActivity : AppCompatActivity() {
+                   // Block orientation until emulation is ready to prevent unneccesary
+                   // surface recreation until the renderer is ready.
+                   isRotationBlocked = true
+          -        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+          +        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+           
+                   super.onCreate(savedInstanceState)
+           
+          @@ -199,13 +202,15 @@ class EmulationActivity : AppCompatActivity() {
+                       return
+                   }
+                   setIntent(intent)
+          -
+          +        if (intent.getBooleanExtra("bring_to_front_only", false)) {
+          +            return
+          +        }
+                   NativeLibrary.stopEmulation()
+                   NativeLibrary.playTimeManagerStop()
+           
+                   isEmulationReady = false
+                   isRotationBlocked = true
+          -        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+          +        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                   emulationViewModel.setEmulationStarted(false)
+           
+                   processGame = GameHelper.getGameFromIntent(this, intent)
+          @@ -304,11 +309,21 @@ class EmulationActivity : AppCompatActivity() {
+                           applyOrientationSettings()
+                       }
+                   }
+          +        isForeground = true
+          +        // Bring the cover host forward, and re-host it if a background round-trip dropped it.
+          +        SecondaryDisplayActivity.bringToFront(this)
+          +        secondaryDisplayManager.updateDisplay()
+                   super.onResume()
+               }
+           
+          +    override fun onPause() {
+          +        isForeground = false
+          +        SecondaryDisplayActivity.sendToBack()
+          +        super.onPause()
+          +    }
+          +
+               override fun onStop() {
+          -        secondaryDisplayManager.releasePresentation()
+          +        secondaryDisplayManager.releaseSecondaryOutput()
+                   super.onStop()
+               }
+           
+          @@ -347,7 +362,7 @@ class EmulationActivity : AppCompatActivity() {
+                   NativeLibrary.playTimeManagerStop()
+                   isEmulationRunning = false
+                   instance = null
+          -        secondaryDisplayManager.releasePresentation()
+          +        secondaryDisplayManager.releaseSecondaryOutput()
+                   secondaryDisplayManager.releaseVD()
+           
+                   if (isFinishing) {
+          @@ -424,11 +439,8 @@ class EmulationActivity : AppCompatActivity() {
+                   val attributes = window.attributes
+           
+                   attributes.layoutInDisplayCutoutMode =
+          -            if (CitraSettings.activeSettings.get(BooleanSetting.EXPAND_TO_CUTOUT_AREA)) {
+          -                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+          -            } else {
+          -                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+          -            }
+          +            // The whole screen, so that the picture is in its middle
+          +            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+           
+                   window.attributes = attributes
+           
+          @@ -442,7 +454,8 @@ class EmulationActivity : AppCompatActivity() {
+               }
+           
+               fun applyOrientationSettings() {
+          -        requestedOrientation = CitraSettings.activeSettings.get(IntSetting.ORIENTATION_OPTION)
+          +        // This build is played in landscape, with the two screens one above the other
+          +        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+               }
+           
+               // Gets button presses
+          @@ -544,5 +557,9 @@ class EmulationActivity : AppCompatActivity() {
+                   private var instance: EmulationActivity? = null
+                   var processGame: Game? = null
+                   fun isRunning(): Boolean = instance?.isEmulationRunning ?: false
+          +
+          +        fun runningInstance(): EmulationActivity? = instance
+          +
+          +        fun isForeground(): Boolean = instance?.isForeground == true
+               }
+           }
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplay.kt b/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplay.kt
+          index 86fcf56..bafe8a4 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplay.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplay.kt
+          @@ -12,17 +12,22 @@ import android.os.Build
+           import android.os.Bundle
+           import android.view.Display
+           import android.view.MotionEvent
+          +import android.view.Surface
+           import android.view.SurfaceHolder
+           import android.view.SurfaceView
+           import android.view.WindowManager
+           import org.citra.citra_emu.NativeLibrary
+          +import org.citra.citra_emu.activities.EmulationActivity
+           import org.citra.citra_emu.features.settings.model.BooleanSetting
+           import org.citra.citra_emu.features.settings.model.CitraSettings
+           import org.citra.citra_emu.features.settings.model.IntSetting
+           import org.citra.citra_emu.utils.Log
+           
+          -class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
+          +class SecondaryDisplay(val context: Context) :
+          +    DisplayManager.DisplayListener,
+          +    SecondaryDisplayCallback {
+               private var pres: SecondaryDisplayPresentation? = null
+          +    private var usingActivityFallback = false
+               private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+               private val vd: VirtualDisplay
+               var preferredDisplayId = -1
+          @@ -59,6 +64,19 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
+                   NativeLibrary.secondarySurfaceDestroyed()
+               }
+           
+          +    // Invoked by SecondaryDisplayActivity when the secondary output is hosted by an Activity.
+          +    override fun onSurfaceChanged(surface: Surface) {
+          +        if (surface.isValid) {
+          +            NativeLibrary.secondarySurfaceChanged(surface)
+          +        } else {
+          +            Log.warning("SecondaryDisplay Attempted to update null or invalid surface")
+          +        }
+          +    }
+          +
+          +    override fun onSurfaceDestroyed() {
+          +        NativeLibrary.secondarySurfaceDestroyed()
+          +    }
+          +
+               private fun getSecondaryDisplays(): List<Display> {
+                   val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                   val currentDisplayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          @@ -69,20 +87,17 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
+                           .defaultDisplay.displayId
+                   }
+                   val displays = dm.displays
+          -        return displays.filter {
+          -            // These flags SEEM to be the basis for what allows a presentation
+          -            // to work. Anything that has these flags should accept a presentation
+          -            // and anything that doesn't should NOT... I think.
+          -            val isPresentable = (it.flags and Display.FLAG_PRESENTATION) != 0 &&
+          -                (it.flags and Display.FLAG_PRIVATE == 0)
+          -
+          -            isPresentable &&
+          -                it.displayId != currentDisplayId &&
+          +        // No FLAG_PRESENTATION requirement: the LG G8X Dual Screen is used through an
+          +        // Activity instead. updateDisplay() picks the mechanism for each display.
+          +        val usable = displays.filter {
+          +            it.displayId != currentDisplayId &&
+                           it.name != "HiddenDisplay" &&
+                           it.state != Display.STATE_OFF &&
+                           it.displayId !in rejectedDisplays &&
+                           it.isValid
+                   }
+          +        // Private virtual displays (screen recorders and the like) only if there is nothing else
+          +        return usable.filter { it.flags and Display.FLAG_PRIVATE == 0 }.ifEmpty { usable }
+               }
+           
+               fun updateDisplay() {
+          @@ -114,22 +129,36 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
+                       currentDisplayId = availableDisplays.firstOrNull {
+                           it.name != default.name && !it.name.contains("Built", true)
+                       }?.displayId
+          -                ?: availableDisplays[0].displayId
+          -            availableDisplays.first { it.displayId == currentDisplayId }
+          +                ?: availableDisplays.firstOrNull()?.displayId ?: -1
+          +            availableDisplays.firstOrNull { it.displayId == currentDisplayId } ?: vd.display
+                   }
+           
+                   NativeLibrary.secondaryDisplayShown(currentDisplayId != -1)
+                   reportSecondaryRefreshInfo(displayToUse)
+           
+          -        // if our presentation is already on the right display, ignore
+          -        if (pres?.display == displayToUse) return
+          +        val target = displayToUse ?: return
+          +        val isPresentationCapable = displayManager
+          +            .getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+          +            .any { it.displayId == target.displayId }
+           
+          -        // otherwise, make a new presentation
+          -        releasePresentation()
+          -        reportSecondaryRefreshInfo(displayToUse)
+          +        // if our output is already on the right display, ignore
+          +        if (isPresentationCapable && pres?.display?.displayId == target.displayId) return
+          +        if (!isPresentationCapable && SecondaryDisplayActivity.isHosting(target.displayId)) return
+          +
+          +        releaseSecondaryOutput()
+          +        reportSecondaryRefreshInfo(target)
+          +
+          +        // A visible host will provide a surface, so let the emulator wait for it
+          +        NativeLibrary.setSecondaryHostExpected(currentDisplayId != -1)
+          +
+          +        if (!isPresentationCapable) {
+          +            usingActivityFallback = true
+          +            SecondaryDisplayActivity.launch(context, target.displayId, this)
+          +            return
+          +        }
+           
+                   try {
+          -            pres = SecondaryDisplayPresentation(context, displayToUse!!, this)
+          +            pres = SecondaryDisplayPresentation(context, target, this)
+                       pres?.show()
+                   }
+                   // catch BadTokenException and InvalidDisplayException,
+          @@ -143,18 +172,25 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
+                       pres = null
+                       // in case a rejected display is making it through the filter, add it to a list of bad
+                       // displays and try again
+          -            if (displayToUse != vd.display) {
+          -                rejectedDisplays.add(displayToUse.displayId)
+          +            if (target != vd.display) {
+          +                rejectedDisplays.add(target.displayId)
+                           updateDisplay()
+                       }
+                   }
+               }
+           
+          -    fun releasePresentation() {
+          +    fun releaseSecondaryOutput() {
+                   try {
+                       pres?.dismiss()
+                   } catch (_: Exception) { }
+                   pres = null
+          +
+          +        if (usingActivityFallback) {
+          +            usingActivityFallback = false
+          +            SecondaryDisplayActivity.finishActive()
+          +        }
+          +
+          +        NativeLibrary.setSecondaryHostExpected(false)
+                   reportSecondaryRefreshInfo(null)
+               }
+           
+          @@ -184,18 +220,28 @@ class SecondaryDisplay(val context: Context) : DisplayManager.DisplayListener {
+               }
+           
+               override fun onDisplayAdded(displayId: Int) {
+          -        updateDisplay()
+          +        onDisplayEvent()
+               }
+           
+               override fun onDisplayRemoved(displayId: Int) {
+                   rejectedDisplays.remove(displayId)
+          -        updateDisplay()
+          +        onDisplayEvent()
+               }
+          +
+               override fun onDisplayChanged(displayId: Int) {
+                   rejectedDisplays.remove(displayId)
+          -        updateDisplay()
+          +        onDisplayEvent()
+          +    }
+          +
+          +    // Display events also fire while the app is in the background; relaunching the second
+          +    // screen then would only have the system tear it down again. onResume re-hosts it.
+          +    private fun onDisplayEvent() {
+          +        if (EmulationActivity.isForeground()) {
+          +            updateDisplay()
+          +        }
+               }
+           }
+          +
+           class SecondaryDisplayPresentation(
+               context: Context,
+               display: Display,
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplayActivity.kt b/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplayActivity.kt
+          new file mode 100644
+          index 0000000..d114f45
+          --- /dev/null
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/display/SecondaryDisplayActivity.kt
+          @@ -0,0 +1,265 @@
+          +// Copyright 2025-2026 Citra Emulator Project / Azahar Emulator Project
+          +// Licensed under GPLv2 or any later version
+          +// Refer to the license.txt file included.
+          +
+          +package org.citra.citra_emu.display
+          +
+          +import android.app.ActivityOptions
+          +import android.content.Context
+          +import android.content.Intent
+          +import android.os.Bundle
+          +import android.view.InputDevice
+          +import android.view.KeyEvent
+          +import android.view.MotionEvent
+          +import android.view.Surface
+          +import android.view.SurfaceHolder
+          +import android.view.SurfaceView
+          +import android.view.WindowManager
+          +import android.widget.Toast
+          +import androidx.activity.OnBackPressedCallback
+          +import androidx.appcompat.app.AppCompatActivity
+          +import androidx.core.view.WindowCompat
+          +import androidx.core.view.WindowInsetsCompat
+          +import androidx.core.view.WindowInsetsControllerCompat
+          +import org.citra.citra_emu.NativeLibrary
+          +import org.citra.citra_emu.activities.EmulationActivity
+          +import org.citra.citra_emu.utils.Log
+          +
+          +/** Reports secondary surface events back to SecondaryDisplay regardless of the host used. */
+          +interface SecondaryDisplayCallback {
+          +    fun onSurfaceChanged(surface: Surface)
+          +    fun onSurfaceDestroyed()
+          +}
+          +
+          +/**
+          + * Hosts the secondary 3DS screen on displays that do not support Presentation (e.g. the LG G8X
+          + * Dual Screen). A real Activity is launched onto the target display via
+          + * ActivityOptions.setLaunchDisplayId(), which needs android:resizeableActivity="true".
+          + * SecondaryDisplay owns the lifecycle and calls finishActive() before each new launch.
+          + */
+          +class SecondaryDisplayActivity : AppCompatActivity() {
+          +    companion object {
+          +        private const val EXTRA_DISPLAY_ID = "display_id"
+          +
+          +        private var activeInstance: SecondaryDisplayActivity? = null
+          +        private var callback: SecondaryDisplayCallback? = null
+          +
+          +        var currentDisplayId: Int = -1
+          +            private set
+          +
+          +        // Displays where Android put the window somewhere else: not tried again
+          +        private val refused = mutableSetOf<Int>()
+          +
+          +        // Set between launch() and the host's onCreate so a display event racing the launch treats
+          +        // it as already hosting instead of relaunching a duplicate.
+          +        @Volatile
+          +        private var launchPending: Boolean = false
+          +
+          +        /**
+          +         * True while a live host activity owns [displayId] (or one is being launched onto it). It
+          +         * survives a surface cycle such as rotation (the activity is kept via configChanges) and
+          +         * turns false only once the host is finishing or gone, so the manager can tell a working
+          +         * host from one the system tore down on another display (e.g. after a Recents round-trip).
+          +         */
+          +        fun isHosting(displayId: Int): Boolean {
+          +            if (currentDisplayId != displayId) return false
+          +            if (launchPending) return true
+          +            val instance = activeInstance ?: return false
+          +            return !instance.isFinishing
+          +        }
+          +
+          +        fun launch(context: Context, displayId: Int, cb: SecondaryDisplayCallback) {
+          +            // Set before starting so overlapping updateDisplay() calls dedupe on currentDisplayId
+          +            // instead of launching duplicate activities.
+          +            if (displayId in refused) return
+          +            currentDisplayId = displayId
+          +            callback = cb
+          +            launchPending = true
+          +            val options = ActivityOptions.makeBasic().apply { launchDisplayId = displayId }
+          +            val intent = Intent(context, SecondaryDisplayActivity::class.java).apply {
+          +                putExtra(EXTRA_DISPLAY_ID, displayId)
+          +                addFlags(
+          +                    Intent.FLAG_ACTIVITY_NEW_TASK or
+          +                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+          +                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+          +                )
+          +            }
+          +            try {
+          +                context.startActivity(intent, options.toBundle())
+          +                Log.info("SecondaryDisplayActivity launched on display $displayId")
+          +            } catch (e: SecurityException) {
+          +                // Some OEMs restrict which UID may launch onto a given display.
+          +                Log.error("SecondaryDisplayActivity failed to launch on display $displayId: ${e.message}")
+          +                callback = null
+          +                currentDisplayId = -1
+          +                launchPending = false
+          +            }
+          +        }
+          +
+          +        fun finishActive() {
+          +            // Let go of the surface while there is still someone to tell
+          +            if (activeInstance != null) callback?.onSurfaceDestroyed()
+          +            activeInstance?.finish()
+          +            activeInstance = null
+          +            callback = null
+          +            currentDisplayId = -1
+          +            launchPending = false
+          +        }
+          +
+          +        fun sendToBack() {
+          +            activeInstance?.moveTaskToBack(true)
+          +        }
+          +
+          +        fun bringToFront(context: Context) {
+          +            val instance = activeInstance ?: return
+          +            val displayId = currentDisplayId
+          +            if (displayId < 0 || instance.isForeground) return
+          +            val intent = Intent(context, SecondaryDisplayActivity::class.java).apply {
+          +                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+          +            }
+          +            val options = ActivityOptions.makeBasic().apply { launchDisplayId = displayId }
+          +            context.startActivity(intent, options.toBundle())
+          +        }
+          +    }
+          +
+          +    private lateinit var surfaceView: SurfaceView
+          +    private var isForeground = false
+          +
+          +    override fun onCreate(savedInstanceState: Bundle?) {
+          +        super.onCreate(savedInstanceState)
+          +
+          +        val wanted = intent.getIntExtra(EXTRA_DISPLAY_ID, currentDisplayId)
+          +        @Suppress("DEPRECATION")
+          +        val actual = windowManager.defaultDisplay.displayId
+          +        if (callback == null || wanted != actual) {
+          +            // Staying would cover the game
+          +            if (callback != null) {
+          +                refused.add(wanted)
+          +                launchPending = false
+          +                currentDisplayId = -1
+          +                Toast.makeText(
+          +                    applicationContext,
+          +                    "Android did not open the second screen (asked $wanted, got $actual)",
+          +                    Toast.LENGTH_LONG
+          +                ).show()
+          +            }
+          +            finish()
+          +            return
+          +        }
+          +
+          +        activeInstance?.finish()
+          +        activeInstance = this
+          +        launchPending = false
+          +        currentDisplayId = wanted
+          +        Log.info("SecondaryDisplayActivity created for display $currentDisplayId")
+          +
+          +        // This window may hold input focus on multi-display devices (its display can become the
+          +        // focused one after a background/foreground switch). Keep it focusable and forward any
+          +        // key/gamepad events it receives to EmulationActivity in dispatchKeyEvent()/
+          +        // dispatchGenericMotionEvent() so the game keeps working without a tap on the main screen.
+          +        val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+          +            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+          +        window.setFlags(flags, flags)
+          +        // Use the whole screen, so that the picture is in its middle
+          +        window.attributes = window.attributes.also {
+          +            it.layoutInDisplayCutoutMode =
+          +                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+          +        }
+          +        WindowCompat.setDecorFitsSystemWindows(window, false)
+          +        WindowInsetsControllerCompat(window, window.decorView).let { controller ->
+          +            controller.hide(WindowInsetsCompat.Type.systemBars())
+          +            controller.systemBarsBehavior =
+          +                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+          +        }
+          +
+          +        surfaceView = SurfaceView(this)
+          +        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+          +            override fun surfaceCreated(holder: SurfaceHolder) {}
+          +
+          +            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+          +                val surface = holder.surface
+          +                if (activeInstance === this@SecondaryDisplayActivity && surface.isValid) {
+          +                    callback?.onSurfaceChanged(surface)
+          +                }
+          +            }
+          +
+          +            override fun surfaceDestroyed(holder: SurfaceHolder) {
+          +                if (activeInstance === this@SecondaryDisplayActivity) {
+          +                    callback?.onSurfaceDestroyed()
+          +                }
+          +            }
+          +        })
+          +
+          +        // Touches count only when Swap Screens puts the 3DS touch screen here
+          +        var touchPointer = -1
+          +        surfaceView.setOnTouchListener { _, event ->
+          +            val index = event.actionIndex
+          +            when (event.actionMasked) {
+          +                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+          +                    if (touchPointer == -1) {
+          +                        touchPointer = event.getPointerId(index)
+          +                        NativeLibrary.onSecondaryTouchEvent(
+          +                            event.getX(index),
+          +                            event.getY(index),
+          +                            true
+          +                        )
+          +                    }
+          +
+          +                MotionEvent.ACTION_MOVE -> {
+          +                    val moved = event.findPointerIndex(touchPointer)
+          +                    if (moved != -1) {
+          +                        NativeLibrary.onSecondaryTouchMoved(event.getX(moved), event.getY(moved))
+          +                    }
+          +                }
+          +
+          +                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
+          +                    if (event.getPointerId(index) == touchPointer) {
+          +                        NativeLibrary.onSecondaryTouchEvent(0f, 0f, false)
+          +                        touchPointer = -1
+          +                    }
+          +            }
+          +            true
+          +        }
+          +
+          +        // Only EmulationActivity's teardown finishes this activity; ignore back here.
+          +        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+          +            override fun handleOnBackPressed() = Unit
+          +        })
+          +
+          +        setContentView(surfaceView)
+          +    }
+          +
+          +    override fun onPause() {
+          +        isForeground = false
+          +        super.onPause()
+          +    }
+          +
+          +    override fun onResume() {
+          +        super.onResume()
+          +        isForeground = true
+          +    }
+          +
+          +    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+          +        EmulationActivity.runningInstance()?.dispatchKeyEvent(event)
+          +            ?: super.dispatchKeyEvent(event)
+          +
+          +    // Forward joystick axes only; pointer/mouse events are not forwarded.
+          +    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+          +        if (event.source and InputDevice.SOURCE_CLASS_JOYSTICK == 0) {
+          +            return super.dispatchGenericMotionEvent(event)
+          +        }
+          +        return EmulationActivity.runningInstance()?.dispatchGenericMotionEvent(event)
+          +            ?: super.dispatchGenericMotionEvent(event)
+          +    }
+          +
+          +    override fun onDestroy() {
+          +        Log.info("SecondaryDisplayActivity destroyed (display $currentDisplayId)")
+          +        if (activeInstance == this) {
+          +            activeInstance = null
+          +            callback = null
+          +            currentDisplayId = -1
+          +            launchPending = false
+          +        }
+          +        super.onDestroy()
+          +    }
+          +}
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/features/updatechecker/UpdateChecker.kt b/src/android/app/src/main/java/org/citra/citra_emu/features/updatechecker/UpdateChecker.kt
+          index 010d61e..0b93699 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/features/updatechecker/UpdateChecker.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/features/updatechecker/UpdateChecker.kt
+          @@ -126,6 +126,8 @@ object UpdateChecker {
+                * itself. Network and format failures throw.
+                */
+               suspend fun check(context: Context, includeCandidates: Boolean = candidatesWanted): Release? {
+          +        // The releases are of the original app: installing one would not update this build
+          +        if (BuildConfig.FLAVOR == "plus") return null
+                   _checking.value = true
+                   try {
+                       return withContext(Dispatchers.IO) {
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/fragments/EmulationFragment.kt b/src/android/app/src/main/java/org/citra/citra_emu/fragments/EmulationFragment.kt
+          index 5bcfe92..ab3f138 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/fragments/EmulationFragment.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/fragments/EmulationFragment.kt
+          @@ -2009,9 +2009,6 @@ class EmulationFragment :
+               }
+           
+               private fun setInsets() {
+          -        if (!activeSettings.get(BooleanSetting.EXPAND_TO_CUTOUT_AREA)) {
+          -            ViewCompat.setOnApplyWindowInsetsListener(binding.surfaceEmulation, applyCutoutInsets)
+          -        }
+                   ViewCompat.setOnApplyWindowInsetsListener(binding.surfaceInputOverlay, applyCutoutInsets)
+                   ViewCompat.setOnApplyWindowInsetsListener(binding.statsOverlay, applyCutoutInsets)
+                   ViewCompat.setOnApplyWindowInsetsListener(binding.inGameMenu, applyCutoutInsets)
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/overlay/InputOverlay.kt b/src/android/app/src/main/java/org/citra/citra_emu/overlay/InputOverlay.kt
+          index e7911e0..21e1ab8 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/overlay/InputOverlay.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/overlay/InputOverlay.kt
+          @@ -178,13 +178,10 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
+                       var xPosition = event.getX(pointerIndex).toInt()
+                       var yPosition = event.getY(pointerIndex).toInt()
+           
+          -            if (CitraSettings.activeSettings.get(BooleanSetting.EXPAND_TO_CUTOUT_AREA)) {
+          -                val cutout = ViewCompat.getRootWindowInsets(this)?.displayCutout
+          -                val marginsX = (cutout?.safeInsetLeft?.plus(cutout.safeInsetRight)) ?: 0
+          -                val marginsY = (cutout?.safeInsetTop?.plus(cutout.safeInsetBottom)) ?: 0
+          -                xPosition += marginsX
+          -                yPosition += marginsY
+          -            }
+          +            // The picture fills the screen, the controls start after the cutout
+          +            val cutout = ViewCompat.getRootWindowInsets(this)?.displayCutout
+          +            xPosition += cutout?.safeInsetLeft ?: 0
+          +            yPosition += cutout?.safeInsetTop ?: 0
+           
+                       var hasActiveButtons = false
+                       for (button in overlayButtons) {
+          diff --git a/src/android/app/src/main/java/org/citra/citra_emu/ui/main/MainActivity.kt b/src/android/app/src/main/java/org/citra/citra_emu/ui/main/MainActivity.kt
+          index ac06805..1a563af 100644
+          --- a/src/android/app/src/main/java/org/citra/citra_emu/ui/main/MainActivity.kt
+          +++ b/src/android/app/src/main/java/org/citra/citra_emu/ui/main/MainActivity.kt
+          @@ -43,6 +43,7 @@ import kotlin.time.Duration.Companion.milliseconds
+           import kotlin.time.TimeSource
+           import kotlinx.coroutines.launch
+           import org.citra.citra_emu.BuildConfig
+          +import org.citra.citra_emu.activities.EmulationActivity
+           import org.citra.citra_emu.NativeLibrary
+           import org.citra.citra_emu.R
+           import org.citra.citra_emu.contracts.OpenFileResultContract
+          @@ -63,6 +64,7 @@ import org.citra.citra_emu.utils.CitraDirectoryUtils
+           import org.citra.citra_emu.utils.DirectoryInitialization
+           import org.citra.citra_emu.utils.FileBrowserHelper
+           import org.citra.citra_emu.utils.InsetsHelper
+          +import org.citra.citra_emu.utils.Log
+           import org.citra.citra_emu.utils.PermissionsHandler
+           import org.citra.citra_emu.utils.RefreshRateUtil
+           import org.citra.citra_emu.utils.ThemeUtil
+          @@ -84,6 +86,18 @@ class MainActivity :
+               }
+           
+               override fun onCreate(savedInstanceState: Bundle?) {
+          +        // When a game is already running, reveal it instead of building a new game list on top.
+          +        // super.onCreate() must run before finish(); the normal path below calls it late (after
+          +        // the splash screen), so it cannot be hoisted to the top.
+          +        if (savedInstanceState == null && tryResumeRunningGame()) {
+          +            super.onCreate(savedInstanceState)
+          +            // EmulationActivity sits below this activity in the same task, so finishing reveals
+          +            // and resumes it via onRestart/onResume. Starting it instead would trigger its
+          +            // onNewIntent handler, which stops the running emulation.
+          +            finish()
+          +            return
+          +        }
+          +
+                   RefreshRateUtil.enforceRefreshRate(this)
+           
+                   val splashScreen = installSplashScreen()
+          @@ -221,6 +235,20 @@ class MainActivity :
+                   super.onResume()
+               }
+           
+          +    /** True when a game is running and this launch should finish to reveal it. */
+          +    private fun tryResumeRunningGame(): Boolean {
+          +        if (!EmulationActivity.isRunning()) {
+          +            return false
+          +        }
+          +        // Only react to a real relaunch (launcher icon or an external view intent).
+          +        val action = intent?.action
+          +        if (action != Intent.ACTION_MAIN && action != Intent.ACTION_VIEW) {
+          +            return false
+          +        }
+          +        Log.info("Revealing the running game instead of showing the game list")
+          +        return true
+          +    }
+          +
+               override fun onDestroy() {
+                   super.onDestroy()
+               }
+          diff --git a/src/android/app/src/main/jni/emu_window/emu_window.h b/src/android/app/src/main/jni/emu_window/emu_window.h
+          index d86a3fe..333b840 100644
+          --- a/src/android/app/src/main/jni/emu_window/emu_window.h
+          +++ b/src/android/app/src/main/jni/emu_window/emu_window.h
+          @@ -17,6 +17,11 @@ class System;
+           
+           class EmuWindow_Android : public Frontend::EmuWindow {
+           public:
+          +    /// Recomputes where the screens go, after a change that leaves the surface as it was
+          +    void RefreshLayout() {
+          +        OnFramebufferSizeChanged();
+          +    }
+          +
+               EmuWindow_Android(ANativeWindow* surface, bool is_secondary = false);
+               ~EmuWindow_Android();
+           
+          diff --git a/src/android/app/src/main/jni/native.cpp b/src/android/app/src/main/jni/native.cpp
+          index 879a60e..9963545 100644
+          --- a/src/android/app/src/main/jni/native.cpp
+          +++ b/src/android/app/src/main/jni/native.cpp
+          @@ -41,6 +41,7 @@
+           #include "common/string_util.h"
+           #include "common/thread.h"
+           #include "common/trace_markers.h"
+          +#include "core/frontend/framebuffer_layout.h"
+           #include "core/core.h"
+           #include "core/file_sys/bundled_mods.h"
+           #include "core/heuristics/run_ahead_policy.h"
+          @@ -139,6 +140,10 @@ std::recursive_mutex surface_mutex;
+           // VideoCore a null ANativeWindow.
+           std::condition_variable_any surface_cv;
+           
+          +// True while a secondary display host is expected to provide a surface, so game start waits
+          +// for a late-arriving second screen (e.g. the LG G8X Dual Screen activity) before starting.
+          +std::atomic<bool> s_secondary_host_expected{false};
+          +
+           std::string inserted_cartridge;
+           
+           // OpenGL only: presents each frame as soon as the emulation thread has drawn it.
+          @@ -250,7 +255,8 @@ static bool CheckMicPermission() {
+           }
+           
+           static void WaitForEmulationSurfaces(std::unique_lock<std::recursive_mutex>& surface_lock) {
+          -    surface_cv.wait_for(surface_lock, std::chrono::seconds(2),
+          +    const auto patience = std::chrono::seconds(s_secondary_host_expected.load() ? 8 : 2);
+          +    surface_cv.wait_for(surface_lock, patience,
+                                   [] { return s_secondary_surface != nullptr; });
+               surface_cv.wait(surface_lock, [] { return s_surface != nullptr; });
+           }
+          @@ -331,15 +337,19 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
+                   window = std::make_unique<EmuWindow_Android_OpenGL>(system, s_surface, false);
+                   opengl_windows = true;
+                   shared_context = window->GetEGLContext();
+          -        secondary_window = std::make_unique<EmuWindow_Android_OpenGL>(system, s_secondary_surface,
+          -                                                                      true, shared_context);
+          +        if (s_secondary_surface) {
+          +            secondary_window = std::make_unique<EmuWindow_Android_OpenGL>(
+          +                system, s_secondary_surface, true, shared_context);
+          +        }
+                   break;
+           #endif
+           #ifdef ENABLE_VULKAN
+               case Settings::GraphicsAPI::Vulkan:
+                   window = std::make_unique<EmuWindow_Android_Vulkan>(s_surface, vulkan_library, false);
+          -        secondary_window =
+          -            std::make_unique<EmuWindow_Android_Vulkan>(s_secondary_surface, vulkan_library, true);
+          +        if (s_secondary_surface) {
+          +            secondary_window = std::make_unique<EmuWindow_Android_Vulkan>(s_secondary_surface,
+          +                                                                          vulkan_library, true);
+          +        }
+                   break;
+           #endif
+               default:
+          @@ -350,13 +360,17 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
+                   window = std::make_unique<EmuWindow_Android_OpenGL>(system, s_surface, false);
+                   opengl_windows = true;
+                   shared_context = window->GetEGLContext();
+          -        secondary_window = std::make_unique<EmuWindow_Android_OpenGL>(system, s_secondary_surface,
+          -                                                                      true, shared_context);
+          +        if (s_secondary_surface) {
+          +            secondary_window = std::make_unique<EmuWindow_Android_OpenGL>(
+          +                system, s_secondary_surface, true, shared_context);
+          +        }
+           
+           #elif ENABLE_VULKAN
+                   window = std::make_unique<EmuWindow_Android_Vulkan>(s_surface, vulkan_library, false);
+          -        secondary_window =
+          -            std::make_unique<EmuWindow_Android_Vulkan>(s_secondary_surface, vulkan_library, true);
+          +        if (s_secondary_surface) {
+          +            secondary_window = std::make_unique<EmuWindow_Android_Vulkan>(s_secondary_surface,
+          +                                                                          vulkan_library, true);
+          +        }
+           #else
+                   // TODO: Add a null renderer backend for this, perhaps.
+           #error "At least one renderer must be enabled."
+          @@ -586,37 +600,38 @@ void Java_org_citra_citra_1emu_NativeLibrary_secondarySurfaceChanged(JNIEnv* env
+                                                                                jobject surf) {
+               std::scoped_lock lock(surface_mutex);
+           
+          -    auto& system = Core::System::GetInstance();
+          -
+               if (s_secondary_surface) {
+                   ANativeWindow_release(s_secondary_surface);
+                   s_secondary_surface = nullptr;
+               }
+          -    s_secondary_surface = ANativeWindow_fromSurface(env, surf);
+          -    if (!s_secondary_surface) {
+          -        return;
+          +    if (surf) {
+          +        s_secondary_surface = ANativeWindow_fromSurface(env, surf);
+               }
+               surface_cv.notify_all();
+           
+          -    bool notify = false;
+          -    if (secondary_window) {
+          -        // Second window already created, so update it
+          -        notify = secondary_window->OnSurfaceChanged(s_secondary_surface);
+          -
+          -        // Log the dimensions for debugging
+          -        int32_t width = ANativeWindow_getWidth(s_secondary_surface);
+          -        int32_t height = ANativeWindow_getHeight(s_secondary_surface);
+          -        LOG_INFO(Frontend, "Secondary Surface changed to {}x{}", width, height);
+          -    } else {
+          -        LOG_WARNING(Frontend,
+          -                    "Second Window does not exist in native.cpp but surface changed. Ignoring.");
+          +    if (!s_secondary_surface || !secondary_window) {
+          +        // With no window yet, the wait at game start picks the surface up
+          +        return;
+               }
+           
+          -    if (notify && system.IsPoweredOn()) {
+          -        system.GPU().Renderer().NotifySurfaceChanged(true);
+          +    secondary_window->SetVisible(s_secondary_display_shown);
+          +    if (secondary_window->OnSurfaceChanged(s_secondary_surface)) {
+          +        auto& system = Core::System::GetInstance();
+          +        if (system.IsPoweredOn()) {
+          +            system.GPU().Renderer().NotifySurfaceChanged(true);
+          +        }
+               }
+          +    LOG_INFO(Frontend, "Secondary surface changed");
+          +}
+           
+          -    LOG_INFO(Frontend, "Secondary Surface changed");
+          +void Java_org_citra_citra_1emu_NativeLibrary_setSecondaryHostExpected([[maybe_unused]] JNIEnv* env,
+          +                                                                      [[maybe_unused]] jobject obj,
+          +                                                                      jboolean expected) {
+          +    {
+          +        std::scoped_lock lock(surface_mutex);
+          +        s_secondary_host_expected.store(expected != 0);
+          +    }
+          +    surface_cv.notify_all();
+           }
+           
+           void Java_org_citra_citra_1emu_NativeLibrary_secondaryDisplayShown([[maybe_unused]] JNIEnv* env,
+          @@ -625,6 +640,11 @@ void Java_org_citra_citra_1emu_NativeLibrary_secondaryDisplayShown([[maybe_unuse
+               std::scoped_lock lock(surface_mutex);
+           
+               s_secondary_display_shown = shown;
+          +    // With a second screen, each window shows one 3DS screen (see EmuWindow)
+          +    Layout::android_dual_screen.store(shown != 0);
+          +    if (window && s_surface) {
+          +        window->RefreshLayout();
+          +    }
+               if (secondary_window) {
+                   secondary_window->SetVisible(shown);
+               }
+          @@ -634,12 +654,16 @@ void Java_org_citra_citra_1emu_NativeLibrary_secondarySurfaceDestroyed(
+               JNIEnv* env, [[maybe_unused]] jobject obj) {
+               std::scoped_lock lock(surface_mutex);
+           
+          +    // Nothing is drawn to a surface that is gone
+          +    if (secondary_window) {
+          +        secondary_window->SetVisible(false);
+          +    }
+               if (s_secondary_surface != nullptr) {
+                   ANativeWindow_release(s_secondary_surface);
+                   s_secondary_surface = nullptr;
+               }
+          -
+          -    LOG_INFO(Frontend, "Secondary Surface Destroyed");
+          +    surface_cv.notify_all();
+          +    LOG_INFO(Frontend, "Secondary surface destroyed");
+           }
+           
+           void Java_org_citra_citra_1emu_NativeLibrary_surfaceDestroyed([[maybe_unused]] JNIEnv* env,
+          diff --git a/src/android/app/src/plus/res/values/strings.xml b/src/android/app/src/plus/res/values/strings.xml
+          new file mode 100644
+          index 0000000..297bd4b
+          --- /dev/null
+          +++ b/src/android/app/src/plus/res/values/strings.xml
+          @@ -0,0 +1,4 @@
+          +<?xml version="1.0" encoding="utf-8"?>
+          +<resources>
+          +    <string name="app_name" translatable="false">Azahar RF Plus</string>
+          +</resources>
+          diff --git a/src/core/frontend/emu_window.cpp b/src/core/frontend/emu_window.cpp
+          index c36e2a5..df91b69 100644
+          --- a/src/core/frontend/emu_window.cpp
+          +++ b/src/core/frontend/emu_window.cpp
+          @@ -125,6 +125,12 @@ void EmuWindow::CreateTouchState() {
+           }
+           
+           bool EmuWindow::TouchPressed(unsigned framebuffer_x, unsigned framebuffer_y) {
+          +#ifdef ANDROID
+          +    // A window that shows only the top screen has no touch screen
+          +    if (Layout::android_dual_screen.load() && !framebuffer_layout.bottom_screen_enabled) {
+          +        return false;
+          +    }
+          +#endif
+               if (!framebuffer_layout.IsWithinTouchscreen(framebuffer_x, framebuffer_y))
+                   return false;
+               Settings::StereoRenderOption render_3d_mode = get3DMode();
+          @@ -272,6 +278,12 @@ void EmuWindow::UpdateCurrentFramebufferLayout(u32 width, u32 height, bool is_po
+               if (is_secondary) {
+                   layout = Layout::AndroidSecondaryLayout(width, height);
+               }
+          +    if (Layout::android_dual_screen.load()) {
+          +        // Bottom screen on the phone, top screen on the second one, each as large as it
+          +        // fits and in the middle. Swap Screens exchanges them.
+          +        const bool shows_bottom = Settings::values.swap_screen.GetValue() != !is_secondary;
+          +        layout = Layout::SingleFrameLayout(width, height, shows_bottom, false, true);
+          +    }
+           #endif
+           
+               if (render_full_stereo) {
+          diff --git a/src/core/frontend/framebuffer_layout.h b/src/core/frontend/framebuffer_layout.h
+          index 9064bd4..17464c2 100644
+          --- a/src/core/frontend/framebuffer_layout.h
+          +++ b/src/core/frontend/framebuffer_layout.h
+          @@ -4,12 +4,16 @@
+           
+           #pragma once
+           
+          +#include <atomic>
+           #include "common/math_util.h"
+           #include "common/resolution_scale.h"
+           #include "common/settings.h"
+           
+           namespace Layout {
+           
+          +/// Android: a second screen is in use, the main window and it show one 3DS screen each
+          +inline std::atomic<bool> android_dual_screen{false};
+          +
+           /// Orientation of the 3DS displays
+           enum class DisplayOrientation {
+               Landscape,        // Default orientation of the 3DS
+          diff --git a/src/video_core/renderer_vulkan/vk_platform.cpp b/src/video_core/renderer_vulkan/vk_platform.cpp
+          index 352aba4..b3ad699 100644
+          --- a/src/video_core/renderer_vulkan/vk_platform.cpp
+          +++ b/src/video_core/renderer_vulkan/vk_platform.cpp
+          @@ -184,6 +184,10 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::EmuWindow& e
+               }
+           #elif defined(VK_USE_PLATFORM_ANDROID_KHR)
+               if (window_info.type == Frontend::WindowSystemType::Android) {
+          +        if (!window_info.render_surface) {
+          +            LOG_CRITICAL(Render_Vulkan, "Android surface requested without a native window");
+          +            UNREACHABLE();
+          +        }
+                   vk::AndroidSurfaceCreateInfoKHR android_ci = {
+                       .window = reinterpret_cast<ANativeWindow*>(window_info.render_surface),
+                   };
+          diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
+          index fd04e0e..fe688aa 100644
+          --- a/src/video_core/renderer_vulkan/vk_present_window.cpp
+          +++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
+          @@ -906,6 +906,8 @@ void PresentWindow::NotifySurfaceChanged() {
+               // vulkan ErrorNativeWindowInUseKHR.
+               void* const render_surface = emu_window.GetWindowInfo().render_surface;
+               if (render_surface == last_render_surface) {
+          +        recreate_requested = true;
+          +        recreate_surface_cv.notify_one();
+                   return;
+               }
+               last_render_surface = render_surface;
+          @@ -931,7 +933,9 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
+           #ifdef ANDROID
+                   if (new_surface) {
+                       std::unique_lock lock{recreate_surface_mutex};
+          -            recreate_surface_cv.wait(lock, [this]() { return surface != next_surface; });
+          +            recreate_surface_cv.wait(
+          +                lock, [this]() { return surface != next_surface || recreate_requested.load(); });
+          +            recreate_requested = false;
+                       surface = next_surface;
+                   }
+           #endif
+          @@ -950,6 +954,12 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
+                   recreate_swapchain(false);
+               }
+           
+          +#ifdef ANDROID
+          +    if (recreate_requested.load()) [[unlikely]] {
+          +        recreate_swapchain();
+          +    }
+          +#endif
+          +
+               if (front_buffer) {
+                   const vk::Extent2D front_extent = swapchain.GetExtent();
+                   const FrontBuffer::FrameInput front_in{
+          diff --git a/src/video_core/renderer_vulkan/vk_present_window.h b/src/video_core/renderer_vulkan/vk_present_window.h
+          index ee97a14..449191a 100644
+          --- a/src/video_core/renderer_vulkan/vk_present_window.h
+          +++ b/src/video_core/renderer_vulkan/vk_present_window.h
+          @@ -241,6 +241,9 @@ private:
+               std::atomic_bool can_pace{};
+               u32 next_present_id{};
+               void* last_render_surface{};
+          +    // Set when the current window was resized in place, so that the present thread recreates
+          +    // the swapchain although the VkSurface is the same
+          +    std::atomic<bool> recreate_requested{false};
+               GpuSpanMeter copy_meter;
+           
+               bool draws_into_swapchain{};
+          PATCH_END
+          git apply --verbose "$RUNNER_TEMP/plus.patch"
+
+      # The GPU driver and shader library are in the official APK but not in the source.
+      # Without them this build would not be comparable with the original.
+      - name: Take the bundled libraries from the official APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/official/x" "$RUNNER_TEMP/shader/arm64-v8a"
+          if ! gh release download "$RF_TAG" -R rfandango/azahar-rf -p '*.apk' -D "$RUNNER_TEMP/official"; then
+            echo "::warning::Official APK not downloaded: building without its GPU driver and shader library"
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/official/x"
+          unzip -q -o "$(ls ../*.apk | head -n1)"
+          if [ -f assets/gpu_driver/meta.json ]; then
+            lib=$(jq -r .libraryName assets/gpu_driver/meta.json)
+            zip -q -j "$GITHUB_WORKSPACE/src/android/app/gpu_driver/official.zip" \
+              assets/gpu_driver/meta.json "lib/arm64-v8a/$lib"
+          else
+            echo "::warning::No GPU driver found in the official APK"
+          fi
+          if [ -f lib/arm64-v8a/librashader.so ]; then
+            cp lib/arm64-v8a/librashader.so lib/arm64-v8a/libc++_shared.so "$RUNNER_TEMP/shader/arm64-v8a/"
+            echo "SHADER_ARG=-PshaderRuntime=$RUNNER_TEMP/shader" >> "$GITHUB_ENV"
+          fi
+
+      # Keeps one signing key between runs, so a newer test build installs over the older one
+      - name: Keep the signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: rf-plus-debug-keystore
+
+      - name: Build
+        run: |
+          echo y | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "cmake;3.30.3"
+          cd src/android
+          chmod +x ./gradlew
+          JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew assemblePlusRelease $SHADER_ARG
+          cp app/build/outputs/apk/plus/release/*.apk "$GITHUB_WORKSPACE/Azahar-RF-Plus.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Azahar-RF-Plus
+          path: Azahar-RF-Plus.apk
